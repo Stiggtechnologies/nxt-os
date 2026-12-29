@@ -32,6 +32,8 @@
   .cmd kbd { margin-left: auto; font: 500 11px var(--ui); border: 1px solid var(--line-2); border-radius: 5px; padding: 1px 6px; color: var(--muted); }
   .cmd svg { width: 16px; height: 16px; color: var(--accent); flex-shrink: 0; }
   .who { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .enroll-qr { display: grid; place-items: center; }
+  .enroll-qr svg { width: 180px; height: 180px; background: #fff; }
   .stage { flex: 1; min-height: 0; position: relative; }
   .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
   .home { position: absolute; inset: 0; overflow-y: auto; padding: 32px clamp(16px, 4vw, 48px) 48px; }
@@ -121,7 +123,8 @@
       <div class="muted" id="smsNote" aria-live="polite"></div>
     </form>
     <form id="enrollForm" style="display:grid;gap:8px" hidden>
-      <p>Add this key to your authenticator app, then enter the code it shows.</p>
+      <p>Scan this code with your authenticator app, or add the key below, then enter the code it shows.</p>
+      <div id="enrollQr" class="enroll-qr" aria-hidden="true"></div>
       <code id="enrollSecret" style="word-break:break-all"></code>
       <input id="enrollCode" inputmode="numeric" placeholder="6-digit code" autocomplete="one-time-code" required aria-label="Authenticator code">
       <button class="btn primary">Confirm</button>
@@ -229,6 +232,7 @@
 <script src="/nxt/ui.js"></script>
 <script src="/nxt/company-switcher.js"></script>
 <script src="/nxt/staff-signin.js"></script>
+<script src="/nxt/qr.js"></script>
 <script src="/apps/nixon/realtime.js"></script>
 <script src="/nxt/workspace-pdf.js"></script>
 <script src="/nxt/workspace-control.js"></script>
@@ -386,7 +390,7 @@ function staffForm(id) { for (const f of ["staffForm", "enrollForm", "passwordFo
 function staffFail(e) { $("#signinErr").textContent = e.message; }
 async function staffStep(step) {
   $("#signinErr").textContent = "";
-  if (step === "enroll") { const r = await api("/api/staff/mfa/enroll", { body: {} }); $("#enrollSecret").textContent = r.secret; staffForm("enrollForm"); return; }
+  if (step === "enroll") { const r = await api("/api/staff/mfa/enroll", { body: {} }); $("#enrollSecret").textContent = r.secret; $("#enrollQr").innerHTML = (r.otpauth_uri && window.NXTQr) ? NXTQr.svg(r.otpauth_uri) : ""; staffForm("enrollForm"); return; }
   if (step === "password") { staffForm("passwordForm"); return; }
   staffPassword = ""; staffForm("staffForm"); boot();
 }

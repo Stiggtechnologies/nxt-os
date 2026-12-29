@@ -1,8 +1,13 @@
 //! Cash forecast: recorded invoices, bills and scheduled recurring entries by week.
 use axum::{body::Body, http::Request};
+use chrono::{Duration, Utc};
 use nxt_os::{app_with, store::Store};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+fn day(offset: i64) -> String {
+    (Utc::now().date_naive() + Duration::days(offset)).format("%Y-%m-%d").to_string()
+}
 
 async fn call(r: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {
     let req = Request::builder().method(method).uri(uri).header("authorization", "Bearer k");
@@ -24,14 +29,16 @@ async fn forecast_buckets_recorded_documents_and_scheduled_entries_by_week() {
 
     let (_, cust) = call(&r, "POST", "/api/ledger/contacts", Some(json!({"kind": "customer", "name": "Maple Co"}))).await;
     let (_, vend) = call(&r, "POST", "/api/ledger/contacts", Some(json!({"kind": "vendor", "name": "Birch Supply"}))).await;
-    call(&r, "POST", "/api/ledger/invoices", Some(json!({"contact_id": cust["id"], "date": "2026-12-01", "due_date": "2026-12-10",
+    let from = day(0);
+    let to = day(30);
+    call(&r, "POST", "/api/ledger/invoices", Some(json!({"contact_id": cust["id"], "date": from, "due_date": day(9),
         "lines": [{"description": "Work", "qty": 1, "rate": 50000, "account_id": "acc_4100", "tax_code": "HST13"}]}))).await;
-    call(&r, "POST", "/api/ledger/bills", Some(json!({"contact_id": vend["id"], "date": "2026-12-01", "due_date": "2026-12-20",
+    call(&r, "POST", "/api/ledger/bills", Some(json!({"contact_id": vend["id"], "date": from, "due_date": day(19),
         "lines": [{"description": "Stock", "qty": 1, "rate": 20000, "account_id": "acc_5000", "tax_code": "NONE"}]}))).await;
-    call(&r, "POST", "/api/ledger/recurring", Some(json!({"name": "Owner deposit", "frequency": "monthly", "next_date": "2026-12-15",
+    call(&r, "POST", "/api/ledger/recurring", Some(json!({"name": "Owner deposit", "frequency": "monthly", "next_date": day(14),
         "lines": [{"account_id": "acc_1000", "debit": 10000}, {"account_id": "acc_4100", "credit": 10000}]}))).await;
 
-    let (status, f) = call(&r, "GET", "/api/ledger/reports/forecast?from=2026-12-01&to=2026-12-31", None).await;
+    let (status, f) = call(&r, "GET", &format!("/api/ledger/reports/forecast?from={from}&to={to}"), None).await;
     assert_eq!(status, 200, "{f}");
     assert_eq!(f["opening_cash_cents"], 0);
     assert_eq!(f["sources"]["open_invoices"], 1);
@@ -39,14 +46,14 @@ async fn forecast_buckets_recorded_documents_and_scheduled_entries_by_week() {
     assert_eq!(f["sources"]["recurring_entries"], 1);
     let b = f["buckets"].as_array().unwrap();
     assert_eq!(b.len(), 5);
-    assert_eq!(b[1]["expected_in_cents"], 56500, "invoice due 10 Dec");
-    assert_eq!(b[2]["expected_in_cents"], 10000, "scheduled deposit 15 Dec");
-    assert_eq!(b[2]["expected_out_cents"], 20000, "bill due 20 Dec");
+    assert_eq!(b[1]["expected_in_cents"], 56500, "invoice due in the second week");
+    assert_eq!(b[2]["expected_in_cents"], 10000, "scheduled deposit in the third week");
+    assert_eq!(b[2]["expected_out_cents"], 20000, "bill due in the third week");
     assert_eq!(f["closing_cash_cents"], 56500 + 10000 - 20000);
-    assert_eq!(b[4]["end"], "2026-12-31");
+    assert_eq!(b[4]["end"], to);
 
     // A document outside the window is not in the projection.
-    let (_, narrow) = call(&r, "GET", "/api/ledger/reports/forecast?from=2026-12-01&to=2026-12-05", None).await;
+    let (_, narrow) = call(&r, "GET", &format!("/api/ledger/reports/forecast?from={from}&to={}", day(4)), None).await;
     assert_eq!(narrow["sources"]["open_invoices"], 0);
     assert_eq!(narrow["closing_cash_cents"], 0);
 }

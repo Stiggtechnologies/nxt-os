@@ -59,6 +59,8 @@ jobs:
           node --test tests/dtmax_keyword_labels.test.mjs
           node --test tests/dtmax_export_diagnostics.test.mjs
           node --check public/apps/firm/firm.js
+          node --check public/nxt/qr.js
+          node --test tests/mfa_qr.test.mjs
           node --check public/apps/engagements/engagements.js
           node --check public/apps/migrations/migrations.js
           node --check public/apps/migrations/company-coverage.js

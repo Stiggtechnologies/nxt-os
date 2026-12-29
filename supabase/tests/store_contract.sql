@@ -19,6 +19,11 @@ begin
     if public.nxt_store_command(ns, '["SET","value","","NX"]') <> '{"result":"OK"}'::jsonb then raise exception 'NX new key'; end if;
     if public.nxt_store_command(ns, '["SET","value","changed","NX"]') <> '{"result":null}'::jsonb then raise exception 'NX existing empty string'; end if;
     if public.nxt_store_command(ns, '["SET","value","hello"]') <> '{"result":"OK"}'::jsonb then raise exception 'SET'; end if;
+    if public.nxt_store_command(ns, '["SET","retire","old"]') <> '{"result":"OK"}'::jsonb then raise exception 'SET retire'; end if;
+    if public.nxt_store_command(ns, '["DEL","retire"]') <> '{"result":1}'::jsonb then raise exception 'DEL existing'; end if;
+    if public.nxt_store_command(ns, '["GET","retire"]') <> '{"result":null}'::jsonb then raise exception 'DEL missing GET'; end if;
+    if public.nxt_store_command(ns, '["DEL","retire"]') <> '{"result":0}'::jsonb then raise exception 'DEL missing'; end if;
+    if public.nxt_store_command(ns, '["SET","retire","again","NX"]') <> '{"result":"OK"}'::jsonb then raise exception 'NX after DEL'; end if;
     if public.nxt_store_command(ns, '["MGET","value","missing","value","cas"]') <> '{"result":["hello",null,"hello","approved"]}'::jsonb then raise exception 'MGET ordering/null/duplicates'; end if;
 
     if public.nxt_store_command(ns, '["INCRBY","count",5]') <> '{"result":5}'::jsonb then raise exception 'INCRBY create'; end if;

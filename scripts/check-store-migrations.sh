@@ -32,6 +32,7 @@ expected=(
   "20261104120000_filing_log.sql"
   "20261108080000_source_set_counts.sql"
   "20261119080000_company_identity_previews.sql"
+  "20261229090000_store_del.sql"
 )
 if [[ "${#migrations[@]}" -ne "${#expected[@]}" ]]; then
   echo "expected exactly ${#expected[@]} store migrations, found ${#migrations[@]}" >&2

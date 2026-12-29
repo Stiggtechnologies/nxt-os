@@ -1,8 +1,13 @@
 //! Recurring / memorized journal templates: save, list, post and advance, delete.
 use axum::{body::Body, http::Request};
+use chrono::{Months, NaiveDate, Utc};
 use nxt_os::{app_with, store::Store};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+fn add_month(date: &str) -> String {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap().checked_add_months(Months::new(1)).unwrap().format("%Y-%m-%d").to_string()
+}
 
 async fn call(r: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {
     let req = Request::builder().method(method).uri(uri).header("authorization", "Bearer k");
@@ -32,9 +37,10 @@ async fn recurring_template_posts_and_advances_without_posting_automatically() {
     unsafe { std::env::set_var("ADMIN_API_KEY", "k") };
     let r = app_with(Store::memory);
 
-    let (status, saved) = call(&r, "POST", "/api/ledger/recurring", Some(template("2026-12-01", "monthly"))).await;
+    let next = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let (status, saved) = call(&r, "POST", "/api/ledger/recurring", Some(template(&next, "monthly"))).await;
     assert_eq!(status, 200, "{saved}");
-    assert_eq!(saved["next_date"], "2026-12-01");
+    assert_eq!(saved["next_date"], next);
     assert_eq!(saved["last_posted"], Value::Null);
 
     // Saving a template does not touch the books.
@@ -44,18 +50,19 @@ async fn recurring_template_posts_and_advances_without_posting_automatically() {
     let id = saved["id"].as_str().unwrap().to_string();
     let (status, entry) = call(&r, "POST", &format!("/api/ledger/recurring/{id}/post"), Some(json!({}))).await;
     assert_eq!(status, 200, "{entry}");
-    assert_eq!(entry["date"], "2026-12-01");
+    assert_eq!(entry["date"], next);
     assert_eq!(entry["memo"], "Bank fee");
     assert_eq!(entry["source"], "journal");
 
     let (_, list) = call(&r, "GET", "/api/ledger/recurring", None).await;
-    assert_eq!(list[0]["next_date"], "2027-01-01");
-    assert_eq!(list[0]["last_posted"], "2026-12-01");
+    let after_first = add_month(&next);
+    assert_eq!(list[0]["next_date"], after_first);
+    assert_eq!(list[0]["last_posted"], next);
 
     let (status, _) = call(&r, "POST", &format!("/api/ledger/recurring/{id}/post"), Some(json!({}))).await;
     assert_eq!(status, 200);
     let (_, list) = call(&r, "GET", "/api/ledger/recurring", None).await;
-    assert_eq!(list[0]["next_date"], "2027-02-01");
+    assert_eq!(list[0]["next_date"], add_month(&after_first));
     let (_, entries) = call(&r, "GET", "/api/ledger/entries", None).await;
     assert_eq!(entries.as_array().unwrap().len(), 2);
 
