@@ -40,6 +40,7 @@ impl Memory {
                     (Some("s"), Value::String(v)) => { m.strings.insert(key, v.clone()); }
                     (Some("m"), Value::String(v)) => { m.sets.entry(key).or_default().insert(v.clone()); }
                     (Some("l"), Value::Array(v)) => { m.lists.insert(key, v.iter().filter_map(|x| x.as_str().map(String::from)).collect()); }
+                    (Some("d"), _) => { m.strings.remove(&key); m.sets.remove(&key); m.lists.remove(&key); }
                     _ => return Err("dev store record is invalid".into()),
                 }
             }
@@ -59,6 +60,14 @@ impl Memory {
     fn put(&mut self, key: String, value: String) -> StoreResult<()> {
         self.record("s", &key, json!(value))?;
         self.strings.insert(key, value);
+        Ok(())
+    }
+
+    fn remove(&mut self, key: String) -> StoreResult<()> {
+        self.record("d", &key, Value::Null)?;
+        self.strings.remove(&key);
+        self.sets.remove(&key);
+        self.lists.remove(&key);
         Ok(())
     }
 }
@@ -314,6 +323,19 @@ impl Store {
                 let result = self.remote(vec![json!("SET"), json!(key), json!(value)]).await?;
                 if result == json!("OK") { Ok(()) } else { Err("storage SET response was invalid".into()) }
             },
+        }
+    }
+
+    /// Deletes a string key. Missing keys are a no-op. Used to retire a staff username index.
+    pub async fn del(&self, key: &str) -> StoreResult<()> {
+        let key = format!("{PREFIX}{key}");
+        match self {
+            Store::Memory(m) => m.lock().unwrap().remove(key),
+            Store::Unavailable { reason } => Err(reason.clone()),
+            _ => {
+                let result = self.remote(vec![json!("DEL"), json!(key)]).await?;
+                if result.as_i64().is_some() { Ok(()) } else { Err("storage DEL response was invalid".into()) }
+            }
         }
     }
 
@@ -618,6 +640,8 @@ mod dev_store_file_tests {
             s.set("a", "1").await.unwrap();
             assert!(s.set_nx("b", "x").await.unwrap());
             assert!(!s.set_nx("b", "y").await.unwrap());
+            s.set("gone", "1").await.unwrap();
+            s.del("gone").await.unwrap();
             assert!(s.compare_exchange("a", Some("1"), "2").await.unwrap());
             assert_eq!(s.incr_by("n", 5).await.unwrap(), 5);
             s.sadd("set", "m1").await.unwrap();
@@ -628,6 +652,7 @@ mod dev_store_file_tests {
         let s = open(path);
         assert_eq!(s.get("a").await.unwrap().as_deref(), Some("2"));
         assert_eq!(s.get("b").await.unwrap().as_deref(), Some("x"));
+        assert_eq!(s.get("gone").await.unwrap(), None);
         assert_eq!(s.incr_by("n", 1).await.unwrap(), 6);
         assert_eq!(s.smembers("set").await.unwrap(), vec!["m1".to_string()]);
         assert_eq!(s.lrange("l", 10).await.unwrap(), vec!["v3".to_string(), "v2".to_string()]);

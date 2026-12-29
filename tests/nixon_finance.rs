@@ -1,7 +1,17 @@
 use axum::{body::Body, http::Request};
+use chrono::{Datelike, NaiveDate, Utc};
 use nxt_os::{app_with, store::Store};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+fn ymd(d: NaiveDate) -> String { d.format("%Y-%m-%d").to_string() }
+fn month_day(months_ago: u32, day: u32) -> String {
+    let today = Utc::now().date_naive();
+    let mut year = today.year();
+    let mut month = today.month() as i32 - months_ago as i32;
+    while month <= 0 { month += 12; year -= 1; }
+    ymd(NaiveDate::from_ymd_opt(year, month as u32, day).unwrap())
+}
 
 async fn call(r: &axum::Router, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {
     let req = Request::builder()
@@ -80,11 +90,16 @@ async fn nixon_reviews_the_books_and_does_not_change_them() {
     .await;
     assert_eq!(again["id"], empty["id"]);
 
-    ok(&r, "POST", "/api/ledger/entries", Some(json!({"date":"2026-09-02","memo":"Owner investment","lines":[{"account_id":"acc_1000","debit":500000},{"account_id":"acc_3000","credit":500000}]}))).await;
-    ok(&r, "POST", "/api/ledger/entries", Some(json!({"date":"2026-09-02","memo":"Owner investment","lines":[{"account_id":"acc_1000","debit":500000},{"account_id":"acc_3000","credit":500000}]}))).await;
-    ok(&r, "POST", "/api/ledger/money/out", Some(json!({"account_id":"acc_1000","date":"2026-09-15","memo":"Rent","amounts_include_tax":false,"lines":[{"account_id":"acc_6500","amount":40000,"tax_code":"NONE"}]}))).await;
-    ok(&r, "POST", "/api/ledger/money/out", Some(json!({"account_id":"acc_1000","date":"2026-10-15","memo":"Rent","amounts_include_tax":false,"lines":[{"account_id":"acc_6500","amount":120000,"tax_code":"NONE"}]}))).await;
-    ok(&r, "POST", "/api/ledger/feed/import", Some(json!({"account_id":"acc_1000","csv":"Date,Description,Amount\n2026-10-20,ADOBE *CREATIVE CLOUD,-56.49\n"}))).await;
+    let today = ymd(Utc::now().date_naive());
+    let prior = month_day(1, 2);
+    let prior_rent = month_day(1, 15);
+    let current_rent = month_day(0, 1);
+    let feed_day = today.clone();
+    ok(&r, "POST", "/api/ledger/entries", Some(json!({"date": prior, "memo":"Owner investment","lines":[{"account_id":"acc_1000","debit":500000},{"account_id":"acc_3000","credit":500000}]}))).await;
+    ok(&r, "POST", "/api/ledger/entries", Some(json!({"date": prior, "memo":"Owner investment","lines":[{"account_id":"acc_1000","debit":500000},{"account_id":"acc_3000","credit":500000}]}))).await;
+    ok(&r, "POST", "/api/ledger/money/out", Some(json!({"account_id":"acc_1000","date": prior_rent, "memo":"Rent","amounts_include_tax":false,"lines":[{"account_id":"acc_6500","amount":40000,"tax_code":"NONE"}]}))).await;
+    ok(&r, "POST", "/api/ledger/money/out", Some(json!({"account_id":"acc_1000","date": current_rent, "memo":"Rent","amounts_include_tax":false,"lines":[{"account_id":"acc_6500","amount":120000,"tax_code":"NONE"}]}))).await;
+    ok(&r, "POST", "/api/ledger/feed/import", Some(json!({"account_id":"acc_1000","csv": format!("Date,Description,Amount\n{feed_day},ADOBE *CREATIVE CLOUD,-56.49\n")}))).await;
 
     let before = ok(&r, "GET", "/api/ledger/entries", None).await;
     let before_n = entry_count(&before);
@@ -109,9 +124,9 @@ async fn nixon_reviews_the_books_and_does_not_change_them() {
             "idempotency_key": "october-review",
             "cutover": {
                 "source_class": "customer_operational",
-                "as_of": "2026-10-28",
+                "as_of": today,
                 "currency": "CAD",
-                "period_lock": "2026-09-30",
+                "period_lock": prior,
                 "prepared_by": "Casey Quinn",
                 "label": "Source trial balance",
                 "lines": [
@@ -123,14 +138,14 @@ async fn nixon_reviews_the_books_and_does_not_change_them() {
             "surfaces": [{
                 "surface": "tax",
                 "source_class": "simulated",
-                "as_of": "2026-10-28",
+                "as_of": today,
                 "prepared_by": "Casey Quinn",
                 "filing_requested": true,
                 "items": [{"id": "t2", "label": "T2 workpaper", "state": "unreviewed"}]
             }, {
                 "surface": "firm",
                 "source_class": "simulated",
-                "as_of": "2026-10-28",
+                "as_of": today,
                 "prepared_by": "Casey Quinn",
                 "items": [{"id": "close-bank", "label": "Bank reconciliation", "state": "open"}]
             }]

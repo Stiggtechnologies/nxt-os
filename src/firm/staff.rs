@@ -232,6 +232,8 @@ pub struct CreateUser { pub username: String, pub display_name: String, pub role
 #[serde(deny_unknown_fields)]
 pub struct UpdateUser { #[serde(default)] pub role: Option<Role>, #[serde(default)] pub clients: Option<Vec<String>>, #[serde(default)] pub disabled: Option<bool>,
     #[serde(default)] pub reset_mfa: bool, #[serde(default)] pub temporary_password: Option<String>, #[serde(default)] pub display_name: Option<String>,
+    /// Sign-in username. Stored lowercase; login lookup is case-insensitive.
+    #[serde(default)] pub username: Option<String>,
     /// E.164 number for SMS codes; empty string removes it.
     #[serde(default)] pub phone: Option<String> }
 #[derive(Deserialize)]
@@ -265,6 +267,40 @@ impl Staff {
     }
     pub async fn user(&self, id: &str) -> SResult<Option<StaffUser>> { self.store.get_json(&user_key(id)).await.map_err(st) }
     async fn put(&self, u: &StaffUser) -> SResult<()> { self.store.set_json(&user_key(&u.id), u).await.map_err(st) }
+    /// Login lookup: the username index must still name this account, so a leftover
+    /// old-name key cannot sign anyone in after a rename.
+    async fn user_by_username(&self, username: &str) -> SResult<Option<StaffUser>> {
+        let Some(id) = self.store.get(&name_key(username)).await.map_err(st)? else { return Ok(None) };
+        let Some(u) = self.user(&id).await? else { return Ok(None) };
+        if name_key(&u.username) != name_key(username) { return Ok(None); }
+        Ok(Some(u))
+    }
+    /// Claims `username` for `id`. The same account may reclaim a name it already holds
+    /// after a partial rename. A leftover index whose account no longer uses that name is retired.
+    async fn claim_username(&self, username: &str, id: &str) -> SResult<()> {
+        if self.store.set_nx(&name_key(username), id).await.map_err(st)? { return Ok(()); }
+        match self.store.get(&name_key(username)).await.map_err(st)? {
+            Some(holder) if holder == id => Ok(()),
+            Some(holder) => {
+                let stale = match self.user(&holder).await? {
+                    Some(other) => name_key(&other.username) != name_key(username),
+                    None => true,
+                };
+                if !stale { return Err(conflict("that username is taken")); }
+                self.release_username(username, &holder).await?;
+                if self.store.set_nx(&name_key(username), id).await.map_err(st)? { Ok(()) } else { Err(conflict("that username is taken")) }
+            }
+            None => {
+                if self.store.set_nx(&name_key(username), id).await.map_err(st)? { Ok(()) } else { Err(conflict("that username is taken")) }
+            }
+        }
+    }
+    async fn release_username(&self, username: &str, id: &str) -> SResult<()> {
+        if self.store.get(&name_key(username)).await.map_err(st)?.as_deref() == Some(id) {
+            self.store.del(&name_key(username)).await.map_err(st)?;
+        }
+        Ok(())
+    }
     pub async fn users(&self) -> SResult<Vec<StaffUser>> {
         let mut out = vec![];
         for id in self.store.smembers(USERS).await.map_err(st)? { if let Some(u) = self.user(&id).await? { out.push(u); } }
@@ -304,7 +340,7 @@ impl Staff {
             return Err(bad(WILDCARD_ADMIN_ONLY));
         }
         let id = format!("usr_{}", rand_hex(16));
-        if !self.store.set_nx(&name_key(&username), &id).await.map_err(st)? { return Err(conflict("that username is taken")); }
+        self.claim_username(&username, &id).await?;
         let salt = rand_hex(32);
         let iters = iterations();
         let at = now();
@@ -338,10 +374,29 @@ impl Staff {
             u.salt = rand_hex(32); u.iterations = iterations(); u.password_hash = hex::encode(pbkdf2(p.as_bytes(), u.salt.as_bytes(), u.iterations));
             u.must_change_password = true; u.failed_logins = 0; u.locked_until = None; changes.push("password reset".into());
         }
-        if changes.is_empty() { return Err(bad("no changes")); }
+        let rename = if let Some(raw) = input.username.as_deref() {
+            let username = raw.trim().to_ascii_lowercase();
+            if !valid_username(&username) { return Err(bad("username: 3-64 letters, digits, '.', '_', '-' or '@'")); }
+            (username != u.username).then_some(username)
+        } else { None };
+        if changes.is_empty() && rename.is_none() { return Err(bad("no changes")); }
+        let previous_username = u.username.clone();
+        if let Some(username) = &rename {
+            self.claim_username(username, &u.id).await?;
+            u.username = username.clone();
+            changes.push(format!("username {previous_username} -> {username}"));
+        }
         u.updated_at = now();
-        self.put(&u).await?;
+        if let Err(e) = self.put(&u).await {
+            if rename.is_some() { let _ = self.release_username(&u.username, &u.id).await; }
+            return Err(e);
+        }
+        if rename.is_some() { self.release_username(&previous_username, &u.id).await?; }
+        else if input.username.is_some() { self.claim_username(&u.username, &u.id).await?; }
         self.audit_access(&by.label(), "user_updated", Some(&u.id), None, &route, "ok", &changes.join(", ")).await?;
+        if rename.is_some() {
+            self.audit_access(&by.label(), "username_changed", Some(&u.id), None, &route, "ok", &format!("{previous_username} -> {}", u.username)).await?;
+        }
         if old_role != u.role {
             let action = if u.role == Role::Admin { "admin_granted" } else if old_role == Role::Admin { "admin_revoked" } else { "role_changed" };
             self.audit_access(&by.label(), action, Some(&u.id), None, &route, "ok", &format!("{old_role:?} -> {:?}", u.role)).await?;
@@ -353,8 +408,7 @@ impl Staff {
 
     pub async fn login(&self, input: LoginInput, ip: &str) -> SResult<Value> {
         let fail = || ApiError(StatusCode::UNAUTHORIZED, "username, password or code is wrong".into());
-        let id = self.store.get(&name_key(&input.username)).await.map_err(st)?;
-        let Some(mut u) = (match id { Some(id) => self.user(&id).await?, None => None }) else {
+        let Some(mut u) = self.user_by_username(&input.username).await? else {
             let _ = pbkdf2(input.password.as_bytes(), b"timing-equalizer", iterations());
             return Err(fail());
         };
@@ -391,8 +445,7 @@ impl Staff {
     /// Answers the same way whether or not the account exists or has a phone.
     pub async fn sms_start(&self, input: SmsStartInput, ip: &str) -> SResult<Value> {
         if !sms::configured() { return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "SMS sign-in is not configured".into())); }
-        let id = self.store.get(&name_key(&input.username)).await.map_err(st)?;
-        let u = match id { Some(id) => self.user(&id).await?, None => None };
+        let u = self.user_by_username(&input.username).await?;
         let ok = match &u {
             Some(u) => !u.disabled && ct_eq(hex::encode(pbkdf2(input.password.as_bytes(), u.salt.as_bytes(), u.iterations)).as_bytes(), u.password_hash.as_bytes()),
             None => { let _ = pbkdf2(input.password.as_bytes(), b"timing-equalizer", iterations()); false }

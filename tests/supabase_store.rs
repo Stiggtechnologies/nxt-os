@@ -63,6 +63,7 @@ async fn rpc(State(mock): State<Arc<Mock>>, headers: HeaderMap, Json(body): Json
     let key = || (namespace.clone(), argument(&command, 1));
     let result = match operation {
         "GET" => database.strings.get(&key()).cloned().map_or(Value::Null, Value::String),
+        "DEL" => json!(if database.strings.remove(&key()).is_some() { 1 } else { 0 }),
         "SET" => {
             let record = key();
             if command.get(3).and_then(Value::as_str) == Some("NX") && database.strings.contains_key(&record) { Value::Null }
@@ -180,6 +181,9 @@ async fn supabase_rpc_preserves_store_and_firm_contracts_without_fallback() {
     assert!(primary.set_nx("once", "first").await.unwrap());
     assert!(!another_instance.set_nx("once", "second").await.unwrap());
     assert_eq!(primary.get("once").await.unwrap().as_deref(), Some("first"));
+    primary.del("once").await.unwrap();
+    assert_eq!(primary.get("once").await.unwrap(), None);
+    assert!(another_instance.set_nx("once", "second").await.unwrap());
     primary.set("empty", "").await.unwrap();
     assert!(!primary.compare_exchange("empty", None, "incorrect").await.unwrap());
     assert!(primary.compare_exchange("empty", Some(""), "present").await.unwrap());

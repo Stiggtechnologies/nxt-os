@@ -6,4 +6,6 @@ test('sign-in screen offers an optional text-message code that falls back when S
   assert.match(shell,/err\.status === 503 \? "Text sign-in isn't set up yet/);
   assert.match(shell,/smsMode \? \{ sms_code: totp \} : \{ totp \}/);
   assert.match(shell,/id="staffCode"/);
+  assert.match(shell,/id="enrollQr"/);
+  assert.match(shell,/\/nxt\/qr\.js/);
 });
