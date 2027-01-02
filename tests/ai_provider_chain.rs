@@ -61,7 +61,7 @@ async fn ask_nxt_runs_on_openai_then_deepseek_then_nvidia_without_anthropic() {
     let (status, st) = call("GET", "/api/os/status", None).await;
     assert_eq!(status, 200);
     assert_eq!(st["ai_enabled"], true);
-    assert_eq!(st["model"], "gpt-4o-mini");
+    assert_eq!(st["model"], "gpt-6-luna");
 
     let (status, v) = call("POST", "/api/os/ask", Some(json!({"messages": [{"role": "user", "content": "What does God's Eye see?"}]}))).await;
     assert_eq!(status, 200, "{v}");
@@ -70,7 +70,7 @@ async fn ask_nxt_runs_on_openai_then_deepseek_then_nvidia_without_anthropic() {
     let log = seen.lock().unwrap().clone();
     let hosts: Vec<&str> = log.iter().map(|e| e["host"].as_str().unwrap()).collect();
     assert_eq!(hosts, ["openai", "openrouter", "openai", "openrouter"], "OpenAI is tried first on every turn, then DeepSeek");
-    assert_eq!(log[0]["body"]["model"], "gpt-4o-mini");
+    assert_eq!(log[0]["body"]["model"], "gpt-6-luna");
     let routed = &log[1]["body"];
     assert_eq!(routed["provider"]["data_collection"], "deny");
     assert!(routed.get("max_completion_tokens").is_none() && routed["max_tokens"].is_number());

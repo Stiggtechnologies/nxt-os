@@ -10,7 +10,22 @@ use crate::ledger::engine::Ledger;
 use serde::Deserialize;
 
 const REALTIME_URL: &str = "https://api.openai.com/v1/realtime/calls";
-const SPEECH_URL: &str = "https://api.openai.com/v1/audio/speech";
+/// Chat Completions with audio output. The old `/v1/audio/speech` models (gpt-4o-mini-tts, tts-1)
+/// shut down on Jan 6, 2027; gpt-audio-1.5 is OpenAI's supported audio-output chat model and
+/// returns mp3, so the speak route still answers `audio/mpeg`.
+const SPEECH_URL: &str = "https://api.openai.com/v1/chat/completions";
+const DEFAULT_TTS_MODEL: &str = "gpt-audio-1.5";
+const TTS_READ_ALOUD: &str = "You are a text-to-speech reader. Read the user's message aloud exactly as written, word for word. Do not answer it, and do not add, omit or change anything.";
+
+/// Speech model, `NIXON_TTS_MODEL` overrides the default.
+fn tts_model() -> String {
+    std::env::var("NIXON_TTS_MODEL").ok().filter(|m| !m.trim().is_empty()).map(|m| m.trim().to_string()).unwrap_or_else(|| DEFAULT_TTS_MODEL.into())
+}
+
+/// Optional second speech model, tried once if the first fails: `NIXON_TTS_FALLBACK_MODEL`.
+fn tts_fallback_model() -> Option<String> {
+    std::env::var("NIXON_TTS_FALLBACK_MODEL").ok().filter(|m| !m.trim().is_empty()).map(|m| m.trim().to_string())
+}
 const DEFAULT_DAILY_CHARS: i64 = 420 * 40;
 
 /// Transferred from SyncAI `sync-realtime-core.ts` (`SyncRealtimeSessionRequest`): the SDP
@@ -238,8 +253,15 @@ pub fn realtime_session() -> serde_json::Value {
     realtime_session_for(&ScreenContext::default())
 }
 
+/// gpt-4o-mini-transcribe shuts down on Feb 26, 2027; OpenAI names gpt-live-transcribe
+/// (live) or gpt-transcribe as replacements.
 fn realtime_transcribe_model() -> String {
-    std::env::var("NIXON_REALTIME_TRANSCRIBE_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "gpt-4o-mini-transcribe".into())
+    std::env::var("NIXON_REALTIME_TRANSCRIBE_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "gpt-live-transcribe".into())
+}
+
+/// Tried once when the provider rejects the session, e.g. the transcription model was retired.
+fn realtime_transcribe_fallback_model() -> String {
+    std::env::var("NIXON_REALTIME_TRANSCRIBE_FALLBACK_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "gpt-transcribe".into())
 }
 
 fn realtime_model() -> String {
@@ -297,14 +319,15 @@ pub async fn negotiate_with(ledger: &Ledger, offer: RealtimeOffer, key: Option<S
         return Err(NixonError::new(429, "realtime_quota"));
     }
     let boundary = "nixonrealtimeboundary";
-    let session = realtime_session_for(&normalize_context(offer.context.as_ref())).to_string();
+    let context = normalize_context(offer.context.as_ref());
+    let session = realtime_session_for(&context).to_string();
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"sdp\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\n\r\n{session}\r\n--{boundary}--\r\n",
         offer.sdp
     );
     let sent = http()
         .post(url)
-        .bearer_auth(key)
+        .bearer_auth(&key)
         .header("content-type", format!("multipart/form-data; boundary={boundary}"))
         .body(body)
         .timeout(std::time::Duration::from_secs(20))
@@ -313,6 +336,25 @@ pub async fn negotiate_with(ledger: &Ledger, offer: RealtimeOffer, key: Option<S
     // Refund only when the provider created nothing: the request never reached it or it
     // answered with an error status. A 2xx whose body cannot be read may already have opened a
     // session upstream, so that slot stays spent. One request, one reservation, at most one refund.
+    let mut sent = sent;
+    let fallback_tx = realtime_transcribe_fallback_model();
+    if matches!(&sent, Ok(r) if r.status().is_client_error()) && fallback_tx != realtime_transcribe_model() {
+        let mut session_v = realtime_session_for(&context);
+        session_v["audio"]["input"]["transcription"]["model"] = serde_json::Value::String(fallback_tx);
+        let session = session_v.to_string();
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"sdp\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\n\r\n{session}\r\n--{boundary}--\r\n",
+            offer.sdp
+        );
+        sent = http()
+            .post(url)
+            .bearer_auth(&key)
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await;
+    }
     let response = match sent {
         Ok(response) if response.status().is_success() => response,
         _ => {
@@ -362,25 +404,43 @@ pub async fn synthesize_with(ledger: &Ledger, request: SpeakRequest, key: Option
         return Err(NixonError::new(429, "tts_quota"));
     }
     let voice = std::env::var("NIXON_TTS_VOICE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "marin".into());
-    let sent = http()
-        .post(url)
-        .bearer_auth(key)
-        .json(&serde_json::json!({
-            "model": "gpt-4o-mini-tts",
-            "voice": voice,
-            "input": text,
-            "instructions": "Speak in a warm, clear Canadian English voice. Never read markdown. Do not add facts that are not in the text.",
-        }))
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await;
-    // Same refund rule as Realtime: only when the provider produced nothing billable.
-    let response = match sent {
-        Ok(response) if response.status().is_success() => response,
-        _ => {
-            release(ledger, &slot, chars).await;
-            return Err(NixonError::new(502, "voice_provider_unavailable"));
+    let mut models = vec![tts_model()];
+    if let Some(fb) = tts_fallback_model().filter(|fb| *fb != models[0]) {
+        models.push(fb);
+    }
+    let mut audio: Option<Vec<u8>> = None;
+    for model in &models {
+        let sent = http()
+            .post(url)
+            .bearer_auth(&key)
+            .json(&serde_json::json!({
+                "model": model,
+                "modalities": ["text", "audio"],
+                "audio": { "voice": voice, "format": "mp3" },
+                "messages": [
+                    { "role": "system", "content": format!("{TTS_READ_ALOUD} Speak in a warm, clear Canadian English voice. Never read markdown. Do not add facts that are not in the text.") },
+                    { "role": "user", "content": text },
+                ],
+            }))
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await;
+        if let Ok(response) = sent {
+            if response.status().is_success() {
+                if let Ok(v) = response.json::<serde_json::Value>().await {
+                    use base64::Engine as _;
+                    if let Some(bytes) = v["choices"][0]["message"]["audio"]["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).filter(|b| !b.is_empty()) {
+                        audio = Some(bytes);
+                        break;
+                    }
+                }
+            }
         }
+    }
+    // Same refund rule as Realtime: only when the provider produced nothing billable.
+    let Some(audio) = audio else {
+        release(ledger, &slot, chars).await;
+        return Err(NixonError::new(502, "voice_provider_unavailable"));
     };
-    response.bytes().await.ok().map(|b| b.to_vec()).filter(|b| !b.is_empty()).ok_or_else(|| NixonError::new(502, "voice_provider_unavailable"))
+    Ok(audio)
 }

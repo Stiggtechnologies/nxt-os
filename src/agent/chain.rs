@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 /// Default OpenAI model. The only OpenAI chat model id already used in Stigg code
 /// (stiggWebsite3.0 `DEFAULT_GATEWAY_MODELS`). Set `NXT_OPENAI_MODELS` to change it.
-pub const DEFAULT_OPENAI_MODELS: &[&str] = &["gpt-4o-mini"];
+/// gpt-4o-mini shuts down on Jan 14, 2027; OpenAI names gpt-6-luna as its replacement.
+pub const DEFAULT_OPENAI_MODELS: &[&str] = &["gpt-6-luna"];
 /// DeepSeek on OpenRouter. Ids checked against https://openrouter.ai/api/v1/models on
 /// 2026-11-18; the first is God's Eye's default DeepSeek model, the second stiggWebsite3.0's.
 pub const DEFAULT_DEEPSEEK_MODELS: &[&str] = &["deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4-flash"];
@@ -208,7 +209,7 @@ mod tests {
     fn plan_is_openai_then_deepseek_then_nvidia() {
         let plan = build_attempt_plan(&env(&[("OPENAI_API_KEY", "x"), ("OPENROUTER_API_KEY", "y")]));
         assert_eq!(tiers(&plan), [("openai", "openai"), ("openrouter", "deepseek"), ("openrouter", "deepseek"), ("openrouter", "nvidia"), ("openrouter", "nvidia")]);
-        assert_eq!(plan[0].model, "gpt-4o-mini");
+        assert_eq!(plan[0].model, "gpt-6-luna");
         assert_eq!(plan[1].model, "deepseek/deepseek-v4.1-flash-1017");
         assert_eq!(plan[3].model, "nvidia/nemotron-3.5-lightning");
         assert!(plan.iter().all(|a| !a.model.ends_with(":free")), "no free tier for client data");
